@@ -1,0 +1,2 @@
+- [API codegen timeout](api-codegen.md) — `api-spec` codegen chains a typecheck and exceeds 120s; verify generated files instead of trusting the exit code.
+- [Full typecheck timeout](typecheck.md) — root `pnpm run typecheck` can time out on the runner; verify per-package with `--filter` instead.

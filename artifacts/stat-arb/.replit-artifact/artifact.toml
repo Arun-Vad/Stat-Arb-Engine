@@ -1,0 +1,31 @@
+kind = "web"
+previewPath = "/"
+title = "Options Stat-Arb Engine"
+version = "1.0.0"
+id = "artifacts/stat-arb"
+router = "path"
+
+[[integratedSkills]]
+name = "react-vite"
+version = "1.0.0"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 25965
+
+[services.development]
+run = "pnpm --filter @workspace/stat-arb run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/stat-arb", "run", "build" ]
+publicDir = "artifacts/stat-arb/dist/public"
+serve = "static"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/index.html"
+
+[services.env]
+PORT = "25965"
+BASE_PATH = "/"

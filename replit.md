@@ -1,6 +1,6 @@
-# [Project name]
+# Options Stat-Arb Engine
 
-_Replace the heading above with the project's name, and this line with one sentence describing what this app does for users._
+A real-time automated options statistical-arbitrage trading system: a live strategy engine that ingests an options market feed, detects mispricings (put-call parity violations and implied-vs-realized volatility mean reversion), auto-executes trades in paper-trading mode, and surfaces signals, positions, and P&L on a live trading dashboard.
 
 ## Run & Operate
 
@@ -22,15 +22,22 @@ _Replace the heading above with the project's name, and this line with one sente
 
 ## Where things live
 
-_Populate as you build — short repo map plus pointers to the source-of-truth file for DB schema, API contracts, theme files, etc._
+- API contract (source of truth): `lib/api-spec/openapi.yaml` — regenerate hooks/schemas with codegen after edits
+- Trading engine core: `artifacts/api-server/src/engine/tradingEngine.ts` (singleton, in-memory state + tick loop)
+- Black-Scholes pricing & greeks: `artifacts/api-server/src/engine/blackScholes.ts`
+- API routes: `artifacts/api-server/src/routes/trading.ts`
+- Frontend dashboard: `artifacts/stat-arb/src/` (single-page React + Vite, polls API on ~1.5s interval)
 
 ## Architecture decisions
 
-_Populate as you build — non-obvious choices a reader couldn't infer from the code (3-5 bullets)._
+- The engine state is held entirely in-memory in a single `TradingEngine` instance inside the API-server process. A `setInterval` tick loop (default 1500ms) drives the market simulator, strategy, execution, and mark-to-market. No database — state is ephemeral by design for a live simulation.
+- Execution runs in `paper` mode (simulated fills against a live-updating Black-Scholes market feed). A `live` execution mode exists in the config enum but is intentionally NOT wired to any real broker; doing so requires a broker options API, the user's own funded account + credentials, and explicit user approval.
+- The market feed is a GBM underlying + Black-Scholes option chain with a volatility smile. Parity signals come from transient per-strike "dislocations" that decay over ticks (so positions mean-revert and realize P&L); vol mean-reversion signals come from a mean-reverting implied-vol process tracked by z-score.
+- Two strategies: put-call parity arbitrage and implied-vs-realized volatility mean reversion, selectable via `config.strategy` (`parity` | `vol_meanrev` | `both`).
 
 ## Product
 
-_Describe the high-level user-facing capabilities of this app once they exist._
+A real-time options statistical-arbitrage trading cockpit. Users start/stop/reset an automated strategy engine, tune its parameters (z-score thresholds, parity edge, sizing, max concurrent positions, starting capital, tick interval, execution mode), and watch it trade live: equity curve, underlying + volatility charts, a live option chain with mispricing highlights, a signals feed, a trades blotter, and an open-positions table with mark-to-market P&L.
 
 ## User preferences
 

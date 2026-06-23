@@ -10,6 +10,20 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: engine
+    description: Trading engine control and status
+  - name: market
+    description: Market data and option chain
+  - name: signals
+    description: Arbitrage signals detected by the strategy
+  - name: trades
+    description: Executed (simulated) trades
+  - name: positions
+    description: Open positions
+  - name: performance
+    description: Performance metrics and equity curve
+  - name: dashboard
+    description: Aggregated dashboard summaries
 paths:
   /healthz:
     get:
@@ -24,6 +38,189 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /engine/status:
+    get:
+      operationId: getEngineStatus
+      tags: [engine]
+      summary: Get engine status
+      description: Returns the current state, uptime, and configuration of the trading engine
+      responses:
+        "200":
+          description: Engine status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EngineStatus"
+
+  /engine/start:
+    post:
+      operationId: startEngine
+      tags: [engine]
+      summary: Start the trading engine
+      description: Starts the real-time strategy engine and automated execution loop
+      responses:
+        "200":
+          description: Engine started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EngineStatus"
+
+  /engine/stop:
+    post:
+      operationId: stopEngine
+      tags: [engine]
+      summary: Stop the trading engine
+      description: Pauses the strategy engine and halts automated execution
+      responses:
+        "200":
+          description: Engine stopped
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EngineStatus"
+
+  /engine/config:
+    put:
+      operationId: updateEngineConfig
+      tags: [engine]
+      summary: Update engine configuration
+      description: Update strategy parameters such as thresholds, sizing, and execution mode
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EngineConfigUpdate"
+      responses:
+        "200":
+          description: Updated engine status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EngineStatus"
+
+  /engine/reset:
+    post:
+      operationId: resetEngine
+      tags: [engine]
+      summary: Reset the engine
+      description: Flatten all positions, clear trade history, and reset P&L to starting capital
+      responses:
+        "200":
+          description: Engine reset
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EngineStatus"
+
+  /market/snapshot:
+    get:
+      operationId: getMarketSnapshot
+      tags: [market]
+      summary: Get current market snapshot
+      description: Returns the underlying spot price and the full live option chain
+      responses:
+        "200":
+          description: Market snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MarketSnapshot"
+
+  /market/underlying-history:
+    get:
+      operationId: getUnderlyingHistory
+      tags: [market]
+      summary: Get underlying price history
+      description: Returns the recent tick history of the underlying spot price with realized/implied volatility
+      responses:
+        "200":
+          description: Underlying history points
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/UnderlyingPoint"
+
+  /signals:
+    get:
+      operationId: getSignals
+      tags: [signals]
+      summary: List recent signals
+      description: Returns recently detected arbitrage signals, newest first
+      responses:
+        "200":
+          description: Signals
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Signal"
+
+  /trades:
+    get:
+      operationId: getTrades
+      tags: [trades]
+      summary: List recent trades
+      description: Returns recently executed simulated trades, newest first
+      responses:
+        "200":
+          description: Trades
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Trade"
+
+  /positions:
+    get:
+      operationId: getPositions
+      tags: [positions]
+      summary: List open positions
+      description: Returns all currently open positions with live mark-to-market P&L
+      responses:
+        "200":
+          description: Positions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Position"
+
+  /performance:
+    get:
+      operationId: getPerformance
+      tags: [performance]
+      summary: Get performance metrics
+      description: Returns the equity curve and aggregate performance statistics
+      responses:
+        "200":
+          description: Performance
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Performance"
+
+  /dashboard/summary:
+    get:
+      operationId: getDashboardSummary
+      tags: [dashboard]
+      summary: Get dashboard summary
+      description: Aggregated overview combining engine state, P&L, exposure, and activity counts
+      responses:
+        "200":
+          description: Dashboard summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardSummary"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +231,415 @@ components:
       required:
         - status
 
+    EngineConfig:
+      type: object
+      required:
+        - strategy
+        - entryZScore
+        - exitZScore
+        - parityEdgeThreshold
+        - maxPositionsPerSignal
+        - maxConcurrentPositions
+        - contractMultiplier
+        - startingCapital
+        - executionMode
+        - tickIntervalMs
+      properties:
+        strategy:
+          type: string
+          description: Active strategy mode
+          enum: [parity, vol_meanrev, both]
+        entryZScore:
+          type: number
+          description: Z-score threshold to enter a volatility mean-reversion trade
+        exitZScore:
+          type: number
+          description: Z-score threshold to exit a volatility mean-reversion trade
+        parityEdgeThreshold:
+          type: number
+          description: Minimum dollar edge per contract to trigger a put-call parity arbitrage
+        maxPositionsPerSignal:
+          type: integer
+          description: Contracts traded per fired signal
+        maxConcurrentPositions:
+          type: integer
+          description: Maximum number of simultaneously open positions
+        contractMultiplier:
+          type: integer
+          description: Option contract multiplier (typically 100)
+        startingCapital:
+          type: number
+          description: Starting capital in dollars
+        executionMode:
+          type: string
+          description: Where orders are routed
+          enum: [paper, live]
+        tickIntervalMs:
+          type: integer
+          description: Market feed tick interval in milliseconds
+
+    EngineConfigUpdate:
+      type: object
+      properties:
+        strategy:
+          type: string
+          enum: [parity, vol_meanrev, both]
+        entryZScore:
+          type: number
+        exitZScore:
+          type: number
+        parityEdgeThreshold:
+          type: number
+        maxPositionsPerSignal:
+          type: integer
+        maxConcurrentPositions:
+          type: integer
+        startingCapital:
+          type: number
+        executionMode:
+          type: string
+          enum: [paper, live]
+        tickIntervalMs:
+          type: integer
+
+    EngineStatus:
+      type: object
+      required:
+        - running
+        - underlyingSymbol
+        - startedAt
+        - uptimeSeconds
+        - ticksProcessed
+        - signalsDetected
+        - tradesExecuted
+        - openPositions
+        - config
+      properties:
+        running:
+          type: boolean
+        underlyingSymbol:
+          type: string
+        startedAt:
+          type: ["string", "null"]
+          description: ISO timestamp when the engine was last started
+        uptimeSeconds:
+          type: integer
+        ticksProcessed:
+          type: integer
+        signalsDetected:
+          type: integer
+        tradesExecuted:
+          type: integer
+        openPositions:
+          type: integer
+        config:
+          $ref: "#/components/schemas/EngineConfig"
+
+    OptionQuote:
+      type: object
+      required:
+        - id
+        - type
+        - strike
+        - expiry
+        - bid
+        - ask
+        - mid
+        - impliedVol
+        - delta
+        - gamma
+        - theta
+        - vega
+        - theoValue
+        - mispricing
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+          enum: [call, put]
+        strike:
+          type: number
+        expiry:
+          type: string
+          description: ISO date of expiry
+        bid:
+          type: number
+        ask:
+          type: number
+        mid:
+          type: number
+        impliedVol:
+          type: number
+        delta:
+          type: number
+        gamma:
+          type: number
+        theta:
+          type: number
+        vega:
+          type: number
+        theoValue:
+          type: number
+          description: Black-Scholes theoretical value
+        mispricing:
+          type: number
+          description: Mid minus theoretical value
+
+    MarketSnapshot:
+      type: object
+      required:
+        - underlyingSymbol
+        - spot
+        - timestamp
+        - riskFreeRate
+        - realizedVol
+        - atmImpliedVol
+        - chain
+      properties:
+        underlyingSymbol:
+          type: string
+        spot:
+          type: number
+        timestamp:
+          type: string
+        riskFreeRate:
+          type: number
+        realizedVol:
+          type: number
+        atmImpliedVol:
+          type: number
+        chain:
+          type: array
+          items:
+            $ref: "#/components/schemas/OptionQuote"
+
+    UnderlyingPoint:
+      type: object
+      required:
+        - timestamp
+        - spot
+        - realizedVol
+        - impliedVol
+      properties:
+        timestamp:
+          type: string
+        spot:
+          type: number
+        realizedVol:
+          type: number
+        impliedVol:
+          type: number
+
+    Signal:
+      type: object
+      required:
+        - id
+        - timestamp
+        - type
+        - description
+        - edge
+        - zScore
+        - confidence
+        - acted
+      properties:
+        id:
+          type: string
+        timestamp:
+          type: string
+        type:
+          type: string
+          enum: [parity, vol_meanrev]
+        description:
+          type: string
+        edge:
+          type: number
+          description: Estimated dollar edge per contract
+        zScore:
+          type: number
+          description: Statistical z-score of the dislocation
+        confidence:
+          type: number
+          description: Confidence score between 0 and 1
+        acted:
+          type: boolean
+          description: Whether the engine executed on this signal
+
+    Trade:
+      type: object
+      required:
+        - id
+        - timestamp
+        - signalType
+        - side
+        - instrument
+        - quantity
+        - price
+        - notional
+        - status
+      properties:
+        id:
+          type: string
+        timestamp:
+          type: string
+        signalType:
+          type: string
+          enum: [parity, vol_meanrev]
+        side:
+          type: string
+          enum: [buy, sell]
+        instrument:
+          type: string
+          description: Human-readable instrument label
+        quantity:
+          type: integer
+        price:
+          type: number
+        notional:
+          type: number
+        status:
+          type: string
+          enum: [filled, closed]
+
+    Position:
+      type: object
+      required:
+        - id
+        - openedAt
+        - signalType
+        - instrument
+        - side
+        - quantity
+        - entryPrice
+        - markPrice
+        - unrealizedPnl
+        - delta
+      properties:
+        id:
+          type: string
+        openedAt:
+          type: string
+        signalType:
+          type: string
+          enum: [parity, vol_meanrev]
+        instrument:
+          type: string
+        side:
+          type: string
+          enum: [long, short]
+        quantity:
+          type: integer
+        entryPrice:
+          type: number
+        markPrice:
+          type: number
+        unrealizedPnl:
+          type: number
+        delta:
+          type: number
+
+    EquityPoint:
+      type: object
+      required:
+        - timestamp
+        - equity
+      properties:
+        timestamp:
+          type: string
+        equity:
+          type: number
+
+    Performance:
+      type: object
+      required:
+        - startingCapital
+        - equity
+        - realizedPnl
+        - unrealizedPnl
+        - totalPnl
+        - returnPct
+        - totalTrades
+        - winningTrades
+        - winRate
+        - sharpe
+        - maxDrawdown
+        - equityCurve
+      properties:
+        startingCapital:
+          type: number
+        equity:
+          type: number
+        realizedPnl:
+          type: number
+        unrealizedPnl:
+          type: number
+        totalPnl:
+          type: number
+        returnPct:
+          type: number
+        totalTrades:
+          type: integer
+        winningTrades:
+          type: integer
+        winRate:
+          type: number
+        sharpe:
+          type: number
+        maxDrawdown:
+          type: number
+        equityCurve:
+          type: array
+          items:
+            $ref: "#/components/schemas/EquityPoint"
+
+    DashboardSummary:
+      type: object
+      required:
+        - running
+        - executionMode
+        - strategy
+        - spot
+        - underlyingSymbol
+        - equity
+        - totalPnl
+        - returnPct
+        - dailyPnl
+        - openPositions
+        - netDelta
+        - grossExposure
+        - signalsLastMinute
+        - tradesToday
+        - winRate
+      properties:
+        running:
+          type: boolean
+        executionMode:
+          type: string
+          enum: [paper, live]
+        strategy:
+          type: string
+          enum: [parity, vol_meanrev, both]
+        spot:
+          type: number
+        underlyingSymbol:
+          type: string
+        equity:
+          type: number
+        totalPnl:
+          type: number
+        returnPct:
+          type: number
+        dailyPnl:
+          type: number
+        openPositions:
+          type: integer
+        netDelta:
+          type: number
+        grossExposure:
+          type: number
+        signalsLastMinute:
+          type: integer
+        tradesToday:
+          type: integer
+        winRate:
+          type: number
