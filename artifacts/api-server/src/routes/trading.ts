@@ -15,6 +15,7 @@ import {
   GetDashboardSummaryResponse,
 } from "@workspace/api-zod";
 import { tradingEngine } from "../engine/tradingEngine";
+import { fetchRealMarketData } from "../engine/marketData";
 
 const router: IRouter = Router();
 
@@ -107,5 +108,22 @@ router.get(
     GetDashboardSummaryResponse.parse(tradingEngine.getDashboardSummary()),
   ),
 );
+
+router.get("/market/real", async (req, res) => {
+  try {
+    const symbol = typeof req.query.symbol === "string" ? req.query.symbol : "SPY";
+    const data = await fetchRealMarketData(symbol);
+    if (!data) {
+      res.status(503).json({ error: "Market data unavailable" });
+      return;
+    }
+    res.json(data);
+  } catch (err) {
+    req.log?.error({ err }, "Real market data fetch failed");
+    res.status(500).json({ error: "Internal engine error" });
+  }
+});
+
+router.get("/trade-ideas", send(() => tradingEngine.getTradeIdeas()));
 
 export default router;

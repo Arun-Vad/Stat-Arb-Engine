@@ -126,6 +126,22 @@ export interface Performance {
   equityCurve: EquityPoint[];
 }
 
+export interface TradeIdea {
+  type: SignalType;
+  strike: number;
+  residual: number;
+  callMid?: number;
+  putMid?: number;
+  fairValue?: number;
+  callIv?: number;
+  putIv?: number;
+  ivZScore?: number;
+  recommendation: string;
+  expectedPnL: number;
+  confidence: number;
+  isActive: boolean;
+}
+
 export interface DashboardSummary {
   running: boolean;
   executionMode: ExecutionMode;
@@ -835,6 +851,81 @@ class TradingEngine {
     );
     if (!ref) return 0;
     return round(this.equity() - ref.equity, 0);
+  }
+
+  getTradeIdeas(): TradeIdea[] {
+    const ideas: TradeIdea[] = [];
+    const z = this.ivZScore();
+    const threshold = this.config.parityEdgeThreshold;
+
+    // Parity deviations
+    for (const strike of this.strikes) {
+      const residual = this.parityResidual(strike);
+      if (Math.abs(residual) < threshold) continue;
+      const call = this.quote(strike, "call");
+      const put = this.quote(strike, "put");
+      const callMid = call?.mid ?? 0;
+      const putMid = put?.mid ?? 0;
+      const fair = this.spot - strike * Math.exp(-RISK_FREE_RATE * TIME_TO_EXPIRY);
+      const isActive = this.positions.some(
+        (p) => p.signalType === "parity" && p.strike === strike,
+      );
+      const expectedPnL = round(
+        Math.abs(residual) * this.config.maxPositionsPerSignal * this.config.contractMultiplier,
+        0,
+      );
+      const confidence = round(Math.min(0.99, 0.5 + Math.abs(residual) / 10), 2);
+      ideas.push({
+        type: "parity",
+        strike,
+        residual: round(residual, 2),
+        callMid: round(callMid, 2),
+        putMid: round(putMid, 2),
+        fairValue: round(fair, 2),
+        callIv: call?.impliedVol,
+        putIv: put?.impliedVol,
+        recommendation:
+          residual > 0
+            ? `Sell ${strike} call / Buy ${strike} put + ${SYMBOL} stock (synthetic short) to capture ${expectedPnL} convergence`
+            : `Buy ${strike} call / Sell ${strike} put + short ${SYMBOL} stock (synthetic long) to capture ${expectedPnL} convergence`,
+        expectedPnL,
+        confidence,
+        isActive,
+      });
+    }
+
+    // Vol mean-reversion
+    if (Math.abs(z) >= this.config.entryZScore) {
+      const strike = this.atmStrike();
+      const call = this.quote(strike, "call");
+      const put = this.quote(strike, "put");
+      const isActive = this.positions.some((p) => p.signalType === "vol_meanrev");
+      const vega = (call?.vega ?? 0) + (put?.vega ?? 0);
+      const expectedPnL = round(
+        Math.abs(z) * vega * this.config.maxPositionsPerSignal * this.config.contractMultiplier,
+        0,
+      );
+      const confidence = round(Math.min(0.99, 0.5 + Math.abs(z) / 8), 2);
+      ideas.push({
+        type: "vol_meanrev",
+        strike,
+        residual: round(z, 2),
+        callIv: call?.impliedVol,
+        putIv: put?.impliedVol,
+        ivZScore: round(z, 2),
+        recommendation:
+          z > 0
+            ? `Sell ${strike} ATM straddle (IV rich at ${(this.baseIv * 100).toFixed(1)}%) — expect ${expectedPnL} as vol reverts to mean`
+            : `Buy ${strike} ATM straddle (IV cheap at ${(this.baseIv * 100).toFixed(1)}%) — expect ${expectedPnL} as vol reverts to mean`,
+        expectedPnL,
+        confidence,
+        isActive,
+      });
+    }
+
+    // Sort by expected PnL descending
+    ideas.sort((a, b) => b.expectedPnL - a.expectedPnL);
+    return ideas.slice(0, 10);
   }
 
   getDashboardSummary(): DashboardSummary {

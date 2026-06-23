@@ -2,6 +2,7 @@ import { HeaderBar } from "@/components/dashboard/header";
 import { KpiMetrics } from "@/components/dashboard/kpi-metrics";
 import { Charts } from "@/components/dashboard/charts";
 import { OptionChain } from "@/components/dashboard/option-chain";
+import { TradeIdeasPanel } from "@/components/dashboard/trade-ideas";
 import { SignalsFeed } from "@/components/dashboard/signals-feed";
 import { TradesBlotter } from "@/components/dashboard/trades-blotter";
 import { PositionsTable } from "@/components/dashboard/positions-table";
@@ -26,7 +27,10 @@ export default function Home() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 h-[380px]">
+        <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 h-[400px]">
+          <div className="lg:col-span-2 h-full">
+            <TradeIdeasPanel />
+          </div>
           <div className="h-full">
             <SignalsFeed />
           </div>
