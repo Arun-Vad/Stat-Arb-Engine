@@ -1,6 +1,6 @@
 import { logger } from "../lib/logger";
 import { blackScholes, randn, type OptionType } from "./blackScholes";
-import { fetchRealMarketData } from "./marketData";
+import { fetchSpotPrice } from "./marketData";
 
 export type Strategy = "parity" | "vol_meanrev" | "both";
 export type ExecutionMode = "paper" | "live";
@@ -105,6 +105,8 @@ export interface EngineStatus {
   tradesExecuted: number;
   openPositions: number;
   config: EngineConfig;
+  liveDataSource: string;
+  lastLiveFetch: string | null;
 }
 
 export interface EquityPoint {
@@ -218,6 +220,8 @@ class TradingEngine {
   private baseIv = LONG_RUN_IV;
   private returns: number[] = [];
   private ivHistory: number[] = [];
+  liveDataSource = "Simulated (Yahoo Finance pending)";
+  lastLiveFetch: string | null = null;
 
   // per-strike transient parity dislocations (decay each tick)
   private dislocations = new Map<number, number>();
@@ -245,26 +249,31 @@ class TradingEngine {
   }
 
   async initFromMarket(): Promise<void> {
-    const data = await fetchRealMarketData(SYMBOL);
-    if (!data || !data.spot || data.spot <= 0) {
+    const data = await fetchSpotPrice(SYMBOL);
+    if (!data || data.price <= 0) {
       logger.warn("Could not fetch live TSLA spot; keeping default");
       return;
     }
-    this.spot = round(data.spot, 2);
-    // Re-derive IV from the real option chain if available
-    const chain = data.optionsChain[0];
-    if (chain) {
-      const atm = Math.round(this.spot / STRIKE_SPACING) * STRIKE_SPACING;
-      const calls = chain.calls.filter((c) => c.strike === atm && c.impliedVolatility > 0);
-      const puts = chain.puts.filter((p) => p.strike === atm && p.impliedVolatility > 0);
-      const ivSamples = [...calls, ...puts].map((q) => q.impliedVolatility);
-      if (ivSamples.length > 0) {
-        const avgIv = ivSamples.reduce((a, b) => a + b, 0) / ivSamples.length;
-        this.baseIv = round(Math.min(Math.max(avgIv, 0.1), 3.0), 4);
-      }
-    }
+    this.spot = round(data.price, 2);
+    this.liveDataSource = `${data.exchange} via Yahoo Finance (${data.timezone})`;
+    this.lastLiveFetch = new Date().toISOString();
     this.recomputeChain();
-    logger.info({ spot: this.spot, baseIv: this.baseIv }, "TSLA market seed applied");
+    logger.info(
+      { spot: this.spot, exchange: data.exchange, marketTime: data.marketTime },
+      "TSLA live spot seeded",
+    );
+    // Refresh spot from Yahoo Finance every 60 s
+    setInterval(() => {
+      fetchSpotPrice(SYMBOL)
+        .then((d) => {
+          if (d && d.price > 0) {
+            this.spot = round(d.price, 2);
+            this.lastLiveFetch = new Date().toISOString();
+            logger.info({ spot: this.spot }, "TSLA spot refreshed from live feed");
+          }
+        })
+        .catch((err) => logger.warn({ err }, "Live spot refresh failed"));
+    }, 60_000);
   }
 
   private get strikes(): number[] {
@@ -693,6 +702,8 @@ class TradingEngine {
       tradesExecuted: this.tradesExecuted,
       openPositions: this.positions.length,
       config: { ...this.config },
+      liveDataSource: this.liveDataSource,
+      lastLiveFetch: this.lastLiveFetch,
     };
   }
 

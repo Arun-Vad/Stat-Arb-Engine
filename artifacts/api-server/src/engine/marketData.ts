@@ -35,80 +35,62 @@ export interface RealMarketData {
   optionsChain: YahooOptionChain[];
 }
 
-export async function fetchRealMarketData(symbol: string): Promise<RealMarketData | null> {
+/**
+ * Fetches the latest spot price for a symbol from Yahoo Finance v8 chart API.
+ * Returns the regularMarketPrice (last trade price) and exchange metadata.
+ * Uses query2.finance.yahoo.com which allows unauthenticated server-side access.
+ */
+export async function fetchSpotPrice(symbol: string): Promise<{
+  price: number;
+  exchange: string;
+  timezone: string;
+  currency: string;
+  marketTime: string;
+} | null> {
   try {
-    const url = `https://query1.finance.yahoo.com/v7/finance/options/${symbol}`;
+    const url = `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=1m&range=1d`;
     const resp = await fetch(url, {
       headers: {
         "Accept": "application/json",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
       },
     });
     if (!resp.ok) {
-      logger.warn({ status: resp.status }, "Yahoo Finance API returned non-OK status");
+      logger.warn({ status: resp.status, symbol }, "Yahoo Finance v8 returned non-OK");
       return null;
     }
     const json = await resp.json() as any;
-    const result = json?.optionChain?.result?.[0];
-    if (!result) {
-      logger.warn("No option chain result from Yahoo Finance");
+    const meta = json?.chart?.result?.[0]?.meta;
+    if (!meta || !meta.regularMarketPrice) {
+      logger.warn({ symbol }, "No regularMarketPrice in Yahoo Finance v8 response");
       return null;
     }
-
-    const quote = result.quote;
-    const options = result.options?.[0] ?? { calls: [], puts: [] };
-
     return {
-      symbol: quote.symbol,
-      spot: quote.regularMarketPrice,
-      timestamp: new Date().toISOString(),
-      regularMarketPrice: quote.regularMarketPrice,
-      regularMarketChange: quote.regularMarketChange,
-      regularMarketChangePercent: quote.regularMarketChangePercent,
-      optionsChain: [
-        {
-          underlyingSymbol: quote.symbol,
-          expirationDate: options.expirationDate,
-          hasMiniOptions: false,
-          calls: options.calls?.map((c: any) => ({
-            contractSymbol: c.contractSymbol,
-            strike: c.strike,
-            expiration: new Date(c.expiration * 1000).toISOString().split("T")[0],
-            lastPrice: c.lastPrice,
-            bid: c.bid,
-            ask: c.ask,
-            change: c.change,
-            percentChange: c.percentChange,
-            volume: c.volume,
-            openInterest: c.openInterest,
-            impliedVolatility: c.impliedVolatility,
-            inTheMoney: c.inTheMoney,
-            contractSize: c.contractSize,
-            currency: c.currency,
-          })) ?? [],
-          puts: options.puts?.map((p: any) => ({
-            contractSymbol: p.contractSymbol,
-            strike: p.strike,
-            expiration: new Date(p.expiration * 1000).toISOString().split("T")[0],
-            lastPrice: p.lastPrice,
-            bid: p.bid,
-            ask: p.ask,
-            change: p.change,
-            percentChange: p.percentChange,
-            volume: p.volume,
-            openInterest: p.openInterest,
-            impliedVolatility: p.impliedVolatility,
-            inTheMoney: p.inTheMoney,
-            contractSize: p.contractSize,
-            currency: p.currency,
-          })) ?? [],
-        },
-      ],
+      price: meta.regularMarketPrice as number,
+      exchange: (meta.fullExchangeName ?? meta.exchangeName ?? "Unknown") as string,
+      timezone: (meta.exchangeTimezoneName ?? "UTC") as string,
+      currency: (meta.currency ?? "USD") as string,
+      marketTime: new Date((meta.regularMarketTime as number) * 1000).toISOString(),
     };
   } catch (err) {
-    logger.error({ err }, "Failed to fetch real market data");
+    logger.error({ err, symbol }, "Failed to fetch spot price from Yahoo Finance");
     return null;
   }
+}
+
+/** @deprecated Use fetchSpotPrice instead. Kept for compatibility. */
+export async function fetchRealMarketData(symbol: string): Promise<RealMarketData | null> {
+  const spot = await fetchSpotPrice(symbol);
+  if (!spot) return null;
+  return {
+    symbol,
+    spot: spot.price,
+    timestamp: spot.marketTime,
+    regularMarketPrice: spot.price,
+    regularMarketChange: 0,
+    regularMarketChangePercent: 0,
+    optionsChain: [],
+  };
 }
 
 export function computeRealDeviations(data: RealMarketData): {
