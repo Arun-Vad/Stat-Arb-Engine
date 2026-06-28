@@ -1,5 +1,6 @@
 import { logger } from "../lib/logger";
 import { blackScholes, randn, type OptionType } from "./blackScholes";
+import { fetchRealMarketData } from "./marketData";
 
 export type Strategy = "parity" | "vol_meanrev" | "both";
 export type ExecutionMode = "paper" | "live";
@@ -160,12 +161,12 @@ export interface DashboardSummary {
   winRate: number;
 }
 
-const SYMBOL = "SPX";
+const SYMBOL = "TSLA";
 const RISK_FREE_RATE = 0.045;
 const TIME_TO_EXPIRY = 30 / 365;
-const NUM_STRIKES_EACH_SIDE = 6;
-const STRIKE_SPACING = 25;
-const LONG_RUN_IV = 0.2;
+const NUM_STRIKES_EACH_SIDE = 8;
+const STRIKE_SPACING = 5;
+const LONG_RUN_IV = 0.65;   // TSLA realized vol ~65%
 const TICKS_PER_YEAR = 252 * 100;
 
 function round(value: number, decimals: number): number {
@@ -212,7 +213,7 @@ class TradingEngine {
   private signalsDetected = 0;
   private tradesExecuted = 0;
 
-  private spot = 5000;
+  private spot = 300;   // TSLA default; overwritten by initFromMarket()
   private realizedVol = LONG_RUN_IV;
   private baseIv = LONG_RUN_IV;
   private returns: number[] = [];
@@ -237,6 +238,33 @@ class TradingEngine {
   constructor() {
     this.buildInitialChain();
     this.startLoop();
+    // Seed TSLA spot from Yahoo Finance in background; non-blocking
+    this.initFromMarket().catch((err) =>
+      logger.warn({ err }, "initFromMarket failed; using default spot"),
+    );
+  }
+
+  async initFromMarket(): Promise<void> {
+    const data = await fetchRealMarketData(SYMBOL);
+    if (!data || !data.spot || data.spot <= 0) {
+      logger.warn("Could not fetch live TSLA spot; keeping default");
+      return;
+    }
+    this.spot = round(data.spot, 2);
+    // Re-derive IV from the real option chain if available
+    const chain = data.optionsChain[0];
+    if (chain) {
+      const atm = Math.round(this.spot / STRIKE_SPACING) * STRIKE_SPACING;
+      const calls = chain.calls.filter((c) => c.strike === atm && c.impliedVolatility > 0);
+      const puts = chain.puts.filter((p) => p.strike === atm && p.impliedVolatility > 0);
+      const ivSamples = [...calls, ...puts].map((q) => q.impliedVolatility);
+      if (ivSamples.length > 0) {
+        const avgIv = ivSamples.reduce((a, b) => a + b, 0) / ivSamples.length;
+        this.baseIv = round(Math.min(Math.max(avgIv, 0.1), 3.0), 4);
+      }
+    }
+    this.recomputeChain();
+    logger.info({ spot: this.spot, baseIv: this.baseIv }, "TSLA market seed applied");
   }
 
   private get strikes(): number[] {
