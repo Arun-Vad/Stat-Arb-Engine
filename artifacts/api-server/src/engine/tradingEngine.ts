@@ -98,6 +98,9 @@ interface InternalPosition extends Position {
 export interface EngineStatus {
   running: boolean;
   underlyingSymbol: string;
+  spot: number;
+  baseIv: number;
+  dataMode: "live" | "simulated";
   startedAt: string | null;
   uptimeSeconds: number;
   ticksProcessed: number;
@@ -760,6 +763,9 @@ class TradingEngine {
     return {
       running: this.running,
       underlyingSymbol: SYMBOL,
+      spot: this.spot,
+      baseIv: this.baseIv,
+      dataMode: this.dataMode,
       startedAt: this.startedAt ? this.startedAt.toISOString() : null,
       uptimeSeconds: this.startedAt
         ? Math.floor((Date.now() - this.startedAt.getTime()) / 1000)

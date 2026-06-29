@@ -10,10 +10,23 @@ import type { EngineConfig } from './engineConfig';
 export interface EngineStatus {
   running: boolean;
   underlyingSymbol: string;
+  /** Current underlying spot price */
+  spot: number;
+  /** Current baseline implied volatility (decimal) */
+  baseIv: number;
+  /** Whether the engine is consuming real CBOE data or simulated data */
+  dataMode: 'live' | 'simulated';
+  /** Human-readable description of the live data source */
+  liveDataSource: string;
   /**
-     * ISO timestamp when the engine was last started
-     * @nullable
-     */
+   * ISO timestamp of the most recent successful live data fetch
+   * @nullable
+   */
+  lastLiveFetch: string | null;
+  /**
+   * ISO timestamp when the engine was last started
+   * @nullable
+   */
   startedAt: string | null;
   uptimeSeconds: number;
   ticksProcessed: number;

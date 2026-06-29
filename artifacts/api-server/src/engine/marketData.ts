@@ -231,24 +231,31 @@ export async function fetchCBOEData(symbol: string): Promise<CBOEData | null> {
     const spot: number = d.current_price;
     const now = new Date();
 
+    // UTC-normalized today for DTE comparisons (avoids time-of-day off-by-one)
+    const todayUTC = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+
     const options: CBOEOption[] = [];
+    let dropped = 0;
     for (const o of d.options ?? []) {
-      const m = (o.option as string).match(/^([A-Z]+)(\d{6})([CP])(\d{8})$/);
-      if (!m) continue;
+      // OCC root may contain digits (e.g. adjusted options like "TSLA1")
+      const m = (o.option as string).match(/^([A-Z0-9]+)(\d{6})([CP])(\d{8})$/);
+      if (!m) { dropped++; continue; }
       const [, , yymmdd, cp, kStr] = m;
       const yr = 2000 + parseInt(yymmdd.slice(0, 2), 10);
       const mo = parseInt(yymmdd.slice(2, 4), 10);
       const dy = parseInt(yymmdd.slice(4, 6), 10);
-      const expDate = new Date(yr, mo - 1, dy);
-      const dte = Math.round((expDate.getTime() - now.getTime()) / (1000 * 86_400));
+      // calendar-day diff: UTC boundaries, ceil so today-expiry = DTE 0
+      const expiryUTC = Date.UTC(yr, mo - 1, dy);
+      const dte = Math.ceil((expiryUTC - todayUTC) / (1000 * 86_400));
       const strike = parseInt(kStr, 10) / 1000;
       const bid: number = o.bid ?? 0;
       const ask: number = o.ask ?? 0;
+      const expiry = `${yr}-${String(mo).padStart(2, "0")}-${String(dy).padStart(2, "0")}`;
       options.push({
         option: o.option as string,
         type: cp === "C" ? "call" : "put",
         strike,
-        expiry: expDate.toISOString().slice(0, 10),
+        expiry,
         dte,
         bid,
         ask,
@@ -263,6 +270,8 @@ export async function fetchCBOEData(symbol: string): Promise<CBOEData | null> {
         openInterest: o.open_interest ?? 0,
       });
     }
+
+    if (dropped > 0) logger.warn({ dropped, total: options.length + dropped, symbol }, "CBOE: some contracts dropped (OCC parse failure)");
 
     return {
       symbol: (d.symbol as string | undefined) ?? symbol,

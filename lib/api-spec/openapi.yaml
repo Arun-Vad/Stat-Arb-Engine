@@ -307,6 +307,11 @@ components:
       required:
         - running
         - underlyingSymbol
+        - spot
+        - baseIv
+        - dataMode
+        - liveDataSource
+        - lastLiveFetch
         - startedAt
         - uptimeSeconds
         - ticksProcessed
@@ -319,6 +324,22 @@ components:
           type: boolean
         underlyingSymbol:
           type: string
+        spot:
+          type: number
+          description: Current underlying spot price
+        baseIv:
+          type: number
+          description: Current baseline implied volatility (decimal)
+        dataMode:
+          type: string
+          enum: [live, simulated]
+          description: Whether the engine is consuming real CBOE data or simulated data
+        liveDataSource:
+          type: string
+          description: Human-readable description of the live data source
+        lastLiveFetch:
+          type: ["string", "null"]
+          description: ISO timestamp of the most recent successful live data fetch
         startedAt:
           type: ["string", "null"]
           description: ISO timestamp when the engine was last started
