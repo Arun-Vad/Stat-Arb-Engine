@@ -1,6 +1,6 @@
 import { logger } from "../lib/logger";
 import { blackScholes, randn, type OptionType } from "./blackScholes";
-import { fetchSpotPrice } from "./marketData";
+import { fetchCBOEData, type CBOEData } from "./marketData";
 
 export type Strategy = "parity" | "vol_meanrev" | "both";
 export type ExecutionMode = "paper" | "live";
@@ -200,7 +200,7 @@ class TradingEngine {
     strategy: "both",
     entryZScore: 2,
     exitZScore: 0.5,
-    parityEdgeThreshold: 0.75,
+    parityEdgeThreshold: 0.20,
     maxPositionsPerSignal: 10,
     maxConcurrentPositions: 8,
     contractMultiplier: 100,
@@ -220,8 +220,10 @@ class TradingEngine {
   private baseIv = LONG_RUN_IV;
   private returns: number[] = [];
   private ivHistory: number[] = [];
-  liveDataSource = "Simulated (Yahoo Finance pending)";
+  liveDataSource = "Simulated (CBOE pending)";
   lastLiveFetch: string | null = null;
+  private dataMode: "live" | "simulated" = "simulated";
+  private chainTTE = TIME_TO_EXPIRY; // updated to real DTE on CBOE load
 
   // per-strike transient parity dislocations (decay each tick)
   private dislocations = new Map<number, number>();
@@ -248,35 +250,88 @@ class TradingEngine {
     );
   }
 
+  private buildChainFromCBOE(data: CBOEData): OptionQuote[] {
+    // Pick DTE bucket closest to 30 days (minimum 7 days to avoid expiry-day noise)
+    const dtes = [...new Set(data.options.map((o) => o.dte))]
+      .filter((d) => d >= 7)
+      .sort((a, b) => Math.abs(a - 30) - Math.abs(b - 30));
+    const targetDTE = dtes[0];
+    if (targetDTE === undefined) return [];
+
+    this.chainTTE = targetDTE / 365;
+
+    // ±15% of spot or ±$60, whichever is wider; only include legs with a real bid
+    const rangeUsd = Math.max(60, data.spot * 0.15);
+    return data.options
+      .filter(
+        (o) =>
+          o.dte === targetDTE &&
+          Math.abs(o.strike - data.spot) <= rangeUsd &&
+          o.bid > 0,
+      )
+      .map((o) => ({
+        id: `${o.strike}-${o.type}`,
+        type: o.type as OptionType,
+        strike: o.strike,
+        expiry: o.expiry,
+        bid: round(o.bid, 2),
+        ask: round(o.ask, 2),
+        mid: round(o.mid, 2),
+        impliedVol: round(o.iv, 4),
+        delta: round(o.delta, 4),
+        gamma: round(o.gamma, 6),
+        theta: round(o.theta, 4),
+        vega: round(o.vega, 4),
+        theoValue: round(o.theo, 2),
+        mispricing: round(o.mid - o.theo, 2),
+      }));
+  }
+
   async initFromMarket(): Promise<void> {
-    const data = await fetchSpotPrice(SYMBOL);
-    if (!data || data.price <= 0) {
-      logger.warn("Could not fetch live TSLA spot; keeping default");
+    const data = await fetchCBOEData(SYMBOL);
+    if (!data) {
+      logger.warn("CBOE fetch failed; staying in simulated mode");
       return;
     }
-    this.spot = round(data.price, 2);
-    this.liveDataSource = `${data.exchange} via Yahoo Finance (${data.timezone})`;
+    this.spot = round(data.spot, 2);
+    this.baseIv = data.iv30;
+    this.ivHistory.push(this.baseIv);
+    this.chain = this.buildChainFromCBOE(data);
+    this.dataMode = "live";
+    this.liveDataSource = `CBOE Delayed (${data.lastTradeTime})`;
     this.lastLiveFetch = new Date().toISOString();
-    this.recomputeChain();
     logger.info(
-      { spot: this.spot, exchange: data.exchange, marketTime: data.marketTime },
-      "TSLA live spot seeded",
+      { spot: this.spot, iv30: this.baseIv, chainSize: this.chain.length, dteDays: Math.round(this.chainTTE * 365) },
+      "CBOE live chain loaded",
     );
-    // Refresh spot from Yahoo Finance every 60 s
+
+    // Refresh every 30 s — CBOE CDN updates roughly every 15 min during market hours
     setInterval(() => {
-      fetchSpotPrice(SYMBOL)
+      fetchCBOEData(SYMBOL)
         .then((d) => {
-          if (d && d.price > 0) {
-            this.spot = round(d.price, 2);
-            this.lastLiveFetch = new Date().toISOString();
-            logger.info({ spot: this.spot }, "TSLA spot refreshed from live feed");
-          }
+          if (!d) return;
+          this.spot = round(d.spot, 2);
+          this.baseIv = d.iv30;
+          this.ivHistory.push(this.baseIv);
+          if (this.ivHistory.length > 120) this.ivHistory.shift();
+          this.chain = this.buildChainFromCBOE(d);
+          this.liveDataSource = `CBOE Delayed (${d.lastTradeTime})`;
+          this.lastLiveFetch = new Date().toISOString();
+          logger.info({ spot: this.spot, chainSize: this.chain.length }, "CBOE chain refreshed");
         })
-        .catch((err) => logger.warn({ err }, "Live spot refresh failed"));
-    }, 60_000);
+        .catch((err) => logger.warn({ err }, "CBOE refresh failed"));
+    }, 30_000);
   }
 
   private get strikes(): number[] {
+    if (this.dataMode === "live") {
+      const seen = new Set<number>();
+      const result: number[] = [];
+      for (const q of this.chain) {
+        if (!seen.has(q.strike)) { seen.add(q.strike); result.push(q.strike); }
+      }
+      return result.sort((a, b) => a - b);
+    }
     const atm = Math.round(this.spot / STRIKE_SPACING) * STRIKE_SPACING;
     const out: number[] = [];
     for (let i = -NUM_STRIKES_EACH_SIDE; i <= NUM_STRIKES_EACH_SIDE; i += 1) {
@@ -346,6 +401,13 @@ class TradingEngine {
   }
 
   private atmStrike(): number {
+    if (this.dataMode === "live") {
+      const avail = this.strikes;
+      if (avail.length === 0) return Math.round(this.spot / STRIKE_SPACING) * STRIKE_SPACING;
+      return avail.reduce((best, s) =>
+        Math.abs(s - this.spot) < Math.abs(best - this.spot) ? s : best,
+      );
+    }
     return Math.round(this.spot / STRIKE_SPACING) * STRIKE_SPACING;
   }
 
@@ -363,7 +425,8 @@ class TradingEngine {
     const c = this.quote(strike, "call");
     const p = this.quote(strike, "put");
     if (!c || !p) return 0;
-    const fair = this.spot - strike * Math.exp(-RISK_FREE_RATE * TIME_TO_EXPIRY);
+    const tte = this.chainTTE; // real DTE/365 in live mode
+    const fair = this.spot - strike * Math.exp(-RISK_FREE_RATE * tte);
     return c.mid - p.mid - fair;
   }
 
@@ -375,40 +438,44 @@ class TradingEngine {
   private tick(): void {
     this.ticksProcessed += 1;
 
-    // 1) evolve the underlying (GBM)
-    const dt = 1 / TICKS_PER_YEAR;
-    const drift = -0.5 * LONG_RUN_IV * LONG_RUN_IV * dt;
-    const shock = LONG_RUN_IV * Math.sqrt(dt) * randn();
-    const ret = drift + shock;
-    this.spot = round(this.spot * Math.exp(ret), 2);
+    if (this.dataMode === "simulated") {
+      // 1) evolve the underlying (GBM)
+      const dt = 1 / TICKS_PER_YEAR;
+      const drift = -0.5 * LONG_RUN_IV * LONG_RUN_IV * dt;
+      const shock = LONG_RUN_IV * Math.sqrt(dt) * randn();
+      const ret = drift + shock;
+      this.spot = round(this.spot * Math.exp(ret), 2);
 
-    this.returns.push(ret);
-    if (this.returns.length > 100) this.returns.shift();
-    this.realizedVol = round(std(this.returns) * Math.sqrt(TICKS_PER_YEAR), 4);
+      this.returns.push(ret);
+      if (this.returns.length > 100) this.returns.shift();
+      this.realizedVol = round(std(this.returns) * Math.sqrt(TICKS_PER_YEAR), 4);
 
-    // 2) evolve implied vol (mean-reverting + occasional shocks)
-    const reversion = 0.05 * (LONG_RUN_IV - this.baseIv);
-    let ivShock = randn() * 0.004;
-    if (Math.random() < 0.04) ivShock += (Math.random() - 0.5) * 0.06;
-    this.baseIv = Math.max(0.05, round(this.baseIv + reversion + ivShock, 4));
-    this.ivHistory.push(this.baseIv);
-    if (this.ivHistory.length > 120) this.ivHistory.shift();
+      // 2) evolve implied vol (mean-reverting + occasional shocks)
+      const reversion = 0.05 * (LONG_RUN_IV - this.baseIv);
+      let ivShock = randn() * 0.004;
+      if (Math.random() < 0.04) ivShock += (Math.random() - 0.5) * 0.06;
+      this.baseIv = Math.max(0.05, round(this.baseIv + reversion + ivShock, 4));
+      this.ivHistory.push(this.baseIv);
+      if (this.ivHistory.length > 120) this.ivHistory.shift();
 
-    // 3) decay parity dislocations and occasionally inject a new one
-    for (const [strike, value] of this.dislocations) {
-      const decayed = value * 0.82;
-      if (Math.abs(decayed) < 0.02) this.dislocations.delete(strike);
-      else this.dislocations.set(strike, decayed);
+      // 3) decay parity dislocations and occasionally inject a new one
+      for (const [strike, value] of this.dislocations) {
+        const decayed = value * 0.82;
+        if (Math.abs(decayed) < 0.02) this.dislocations.delete(strike);
+        else this.dislocations.set(strike, decayed);
+      }
+      if (Math.random() < 0.18) {
+        const all = this.strikes;
+        const strike = all[Math.floor(Math.random() * all.length)]!;
+        const magnitude = (0.8 + Math.random() * 2.5) * (Math.random() < 0.5 ? 1 : -1);
+        this.dislocations.set(strike, magnitude);
+      }
+
+      // 4) rebuild the live option chain from Black-Scholes
+      this.recomputeChain();
     }
-    if (Math.random() < 0.18) {
-      const all = this.strikes;
-      const strike = all[Math.floor(Math.random() * all.length)]!;
-      const magnitude = (0.8 + Math.random() * 2.5) * (Math.random() < 0.5 ? 1 : -1);
-      this.dislocations.set(strike, magnitude);
-    }
-
-    // 4) rebuild the live option chain
-    this.recomputeChain();
+    // In live mode: spot + chain are set by the CBOE 30-second refresh;
+    // the tick loop only drives strategy execution and history recording.
 
     // 5) run strategy + execution if engine is running
     if (this.running) {

@@ -174,6 +174,109 @@ export function computeRealDeviations(data: RealMarketData): {
   return { parityDeviations, volDeviations };
 }
 
+// ─── CBOE delayed-quote types & fetcher ──────────────────────────────────────
+
+export interface CBOEOption {
+  option: string;       // raw symbol e.g. "TSLA260729C00395000"
+  type: "call" | "put";
+  strike: number;
+  expiry: string;       // YYYY-MM-DD
+  dte: number;          // calendar days to expiry
+  bid: number;
+  ask: number;
+  mid: number;
+  iv: number;           // decimal (0.47 = 47%)
+  delta: number;
+  gamma: number;
+  theta: number;
+  vega: number;
+  theo: number;
+  volume: number;
+  openInterest: number;
+}
+
+export interface CBOEData {
+  symbol: string;
+  spot: number;
+  iv30: number;           // 30-day ATM IV, decimal
+  lastTradeTime: string;  // ISO string from CBOE
+  options: CBOEOption[];
+}
+
+/**
+ * Fetches TSLA (or any symbol) delayed options data from CBOE's public CDN.
+ * No API key required. Updates roughly every 15 minutes during market hours.
+ * Returns null on network error or unexpected response shape.
+ */
+export async function fetchCBOEData(symbol: string): Promise<CBOEData | null> {
+  try {
+    const url = `https://cdn.cboe.com/api/global/delayed_quotes/options/${encodeURIComponent(symbol)}.json`;
+    const resp = await fetch(url, {
+      headers: {
+        "User-Agent": "Mozilla/5.0 (compatible; stat-arb-engine/1.0)",
+        "Accept": "application/json",
+      },
+    });
+    if (!resp.ok) {
+      logger.warn({ status: resp.status, symbol }, "CBOE delayed-quote fetch failed");
+      return null;
+    }
+    const json = await resp.json() as any;
+    const d = json?.data;
+    if (!d || !d.current_price) {
+      logger.warn({ symbol }, "CBOE response missing current_price");
+      return null;
+    }
+
+    const spot: number = d.current_price;
+    const now = new Date();
+
+    const options: CBOEOption[] = [];
+    for (const o of d.options ?? []) {
+      const m = (o.option as string).match(/^([A-Z]+)(\d{6})([CP])(\d{8})$/);
+      if (!m) continue;
+      const [, , yymmdd, cp, kStr] = m;
+      const yr = 2000 + parseInt(yymmdd.slice(0, 2), 10);
+      const mo = parseInt(yymmdd.slice(2, 4), 10);
+      const dy = parseInt(yymmdd.slice(4, 6), 10);
+      const expDate = new Date(yr, mo - 1, dy);
+      const dte = Math.round((expDate.getTime() - now.getTime()) / (1000 * 86_400));
+      const strike = parseInt(kStr, 10) / 1000;
+      const bid: number = o.bid ?? 0;
+      const ask: number = o.ask ?? 0;
+      options.push({
+        option: o.option as string,
+        type: cp === "C" ? "call" : "put",
+        strike,
+        expiry: expDate.toISOString().slice(0, 10),
+        dte,
+        bid,
+        ask,
+        mid: (bid + ask) / 2,
+        iv: o.iv ?? 0,               // already decimal from CBOE
+        delta: o.delta ?? 0,
+        gamma: o.gamma ?? 0,
+        theta: o.theta ?? 0,
+        vega: o.vega ?? 0,
+        theo: o.theo ?? 0,
+        volume: o.volume ?? 0,
+        openInterest: o.open_interest ?? 0,
+      });
+    }
+
+    return {
+      symbol: (d.symbol as string | undefined) ?? symbol,
+      spot,
+      iv30: (d.iv30 as number) / 100,   // CBOE stores as % (47.1 → 0.471)
+      lastTradeTime: (d.last_trade_time as string | undefined) ?? now.toISOString(),
+      options,
+    };
+  } catch (err) {
+    logger.error({ err, symbol }, "CBOE fetch error");
+    return null;
+  }
+}
+
 export interface ParityDeviation {
   strike: number;
   callMid: number;
